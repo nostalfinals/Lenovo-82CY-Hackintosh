@@ -1,6 +1,7 @@
 /.cache/
 /build/
 /dist/
+/local/
 /identity.plist
 __pycache__/
 *.obj

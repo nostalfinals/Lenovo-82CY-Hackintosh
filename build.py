@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import json
 import plistlib
@@ -112,6 +113,21 @@ def assemble_efi(packages: dict, files: dict) -> None:
             install_kexts(files[name], package['kexts'])
 
 
+def apply_local_overrides() -> None:
+    local = ROOT / 'local'
+    for folder, pattern in (('ACPI', '*.aml'), ('Drivers', '*.efi'), ('Kexts', '*.kext')):
+        for source in sorted((local / folder).glob(pattern)):
+            destination = OC / folder / source.name
+            print('Local override:', source.relative_to(ROOT))
+            if folder == 'Kexts':
+                # Replace the entire bundle so removed plugins don't survive an update.
+                if destination.exists():
+                    shutil.rmtree(destination)
+                shutil.copytree(source, destination)
+            else:
+                shutil.copyfile(source, destination)
+
+
 def validate_efi(config: dict) -> None:
     sections = (
         ('ACPI', config['ACPI']['Add']),
@@ -138,6 +154,13 @@ def validate_efi(config: dict) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description='Build the OpenCore EFI package.')
+    parser.add_argument(
+        '--use-local', action='store_true',
+        help='Override ACPI tables, EFI drivers, and kernel extensions with files from local/.',
+    )
+    args = parser.parse_args()
+
     packages = json.loads((ROOT / 'dependencies.json').read_bytes())
     CACHE.mkdir(exist_ok=True)
     files = {}
@@ -146,6 +169,8 @@ def main() -> None:
 
     config = build_config(files['patches.plist'])
     assemble_efi(packages, files)
+    if args.use_local:
+        apply_local_overrides()
     validate_efi(config)
 
     with (OC / 'config.plist').open('wb') as output:
