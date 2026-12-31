@@ -177,7 +177,7 @@ def main() -> None:
         plistlib.dump(config, output, sort_keys=False)
 
     archive = shutil.make_archive(
-        str(DIST / 'Yoga13s-Sequoia'), 'zip', root_dir=DIST, base_dir='EFI'
+        str(DIST / 'Lenovo-82CY-Hackintosh'), 'zip', root_dir=DIST, base_dir='EFI'
     )
     print(archive)
 
