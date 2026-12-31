@@ -14,16 +14,20 @@ permissions:
   contents: read
 
 jobs:
-  kexts:
+  build-kexts:
+    name: Build kernel extensions
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/checkout@v6
+      - name: Check out project
+        uses: actions/checkout@v6
+      - name: Check out Lilu
+        uses: actions/checkout@v6
         with:
           repository: acidanthera/Lilu
           ref: 1.7.2
           path: deps/Lilu
-      - uses: actions/checkout@v6
+      - name: Check out MacKernelSDK
+        uses: actions/checkout@v6
         with:
           repository: acidanthera/MacKernelSDK
           ref: 3f750085caa17ec3a7880f11c11bf4f48cd6a164
@@ -36,19 +40,22 @@ jobs:
           for src in Kexts/*; do
             "$src/build.sh" "build/Kexts/${src##*/}.kext"
           done
-      - uses: actions/upload-artifact@v7
+      - name: Upload kernel extensions
+        uses: actions/upload-artifact@v7
         with:
           name: kexts
           path: build/Kexts/
           if-no-files-found: error
           retention-days: 1
 
-  package:
-    needs: kexts
+  build-efi-drivers-and-acpi:
+    name: Build EFI drivers and ACPI tables
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/checkout@v6
+      - name: Check out project
+        uses: actions/checkout@v6
+      - name: Check out EDK II headers
+        uses: actions/checkout@v6
         with:
           repository: tianocore/edk2
           ref: edk2-stable202505
@@ -68,16 +75,36 @@ jobs:
             make -C "$src" EDK2="$PWD/deps/edk2" LD=x86_64-w64-mingw32-ld
             cp "$src"/*.efi build/Drivers/
           done
-      - uses: actions/download-artifact@v8
+      - name: Upload EFI drivers and ACPI tables
+        uses: actions/upload-artifact@v7
+        with:
+          name: efi-drivers-and-acpi
+          path: build/
+          if-no-files-found: error
+          retention-days: 1
+
+  package-binaries:
+    name: Package binaries
+    needs: [build-kexts, build-efi-drivers-and-acpi]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download EFI drivers and ACPI tables
+        uses: actions/download-artifact@v8
+        with:
+          name: efi-drivers-and-acpi
+          path: build
+      - name: Download kernel extensions
+        uses: actions/download-artifact@v8
         with:
           name: kexts
           path: build/Kexts
-      - name: Package and checksum
+      - name: Create PrebuiltBinaries.zip and calculate SHA-256
         working-directory: build
         run: |
           zip -qrX PrebuiltBinaries.zip ACPI Drivers Kexts
           sha256sum PrebuiltBinaries.zip | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - name: Upload PrebuiltBinaries.zip
+        uses: actions/upload-artifact@v7
         with:
           path: build/PrebuiltBinaries.zip
           archive: false
