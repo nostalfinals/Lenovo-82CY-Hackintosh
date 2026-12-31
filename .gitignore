@@ -1,0 +1,11 @@
+/.cache/
+/build/
+/dist/
+/identity.plist
+__pycache__/
+*.obj
+*.efi
+*.aml
+*.kext/
+.DS_Store
+._*
