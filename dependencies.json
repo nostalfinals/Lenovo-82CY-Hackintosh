@@ -120,7 +120,8 @@
       "AMDZenSMC.kext"
     ]
   },
-  "Yoga13s-Components.zip": {
+  "PrebuiltBinaries": {
+    "url": "https://github.com/nostalfinals/Lenovo-82CY-Hackintosh/releases/download/v0.1.0/PrebuiltBinaries.zip",
     "sha256": "03f7684bf8e26a376909f6c77575064882aa47b99ab76dea12f3e6ac1dc1ebbe"
   }
 }

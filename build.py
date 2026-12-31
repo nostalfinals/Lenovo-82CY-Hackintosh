@@ -88,7 +88,7 @@ def main():
                      'OC/OpenCore.efi', 'OC/Drivers/OpenRuntime.efi'):
             (EFI / path).write_bytes(z.read('X64/EFI/' + path))
     shutil.copyfile(files['HfsPlus.efi'], OC / 'Drivers/HfsPlus.efi')
-    with ZipFile(files['Yoga13s-Components.zip']) as z:
+    with ZipFile(files['PrebuiltBinaries']) as z:
         z.extractall(OC)
     for name, package in packages.items():
         if 'kexts' in package:
