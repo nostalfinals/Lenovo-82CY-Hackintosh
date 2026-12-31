@@ -1,0 +1,84 @@
+name: Prebuilt binaries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ACPI/**'
+      - 'Drivers/**'
+      - 'Kexts/**'
+      - '.github/workflows/prebuilt.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kexts:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: acidanthera/Lilu
+          ref: 1.7.2
+          path: deps/Lilu
+      - uses: actions/checkout@v6
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 3f750085caa17ec3a7880f11c11bf4f48cd6a164
+          path: deps/MacKernelSDK
+      - name: Build x86_64 kernel extensions
+        env:
+          LILU_SOURCE: ${{ github.workspace }}/deps/Lilu
+          MAC_KERNEL_SDK: ${{ github.workspace }}/deps/MacKernelSDK
+        run: |
+          for src in Kexts/*; do
+            "$src/build.sh" "build/Kexts/${src##*/}.kext"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kexts
+          path: build/Kexts/
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: kexts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: tianocore/edk2
+          ref: edk2-stable202505
+          path: deps/edk2
+          sparse-checkout: MdePkg/Include
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acpica-tools binutils-mingw-w64-x86-64
+      - name: Build ACPI tables and EFI drivers
+        run: |
+          mkdir -p build/ACPI build/Drivers
+          for src in ACPI/*.dsl; do
+            iasl -p "build/${src%.dsl}" "$src"
+          done
+          for src in Drivers/*; do
+            make -C "$src" EDK2="$PWD/deps/edk2" LD=x86_64-w64-mingw32-ld
+            cp "$src"/*.efi build/Drivers/
+          done
+      - uses: actions/download-artifact@v8
+        with:
+          name: kexts
+          path: build/Kexts
+      - name: Package and checksum
+        working-directory: build
+        run: |
+          zip -qrX PrebuiltBinaries.zip ACPI Drivers Kexts
+          sha256sum PrebuiltBinaries.zip | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/PrebuiltBinaries.zip
+          archive: false
+          if-no-files-found: error
