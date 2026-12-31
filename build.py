@@ -12,90 +12,149 @@ DIST = ROOT / 'dist'
 EFI = DIST / 'EFI'
 OC = EFI / 'OC'
 
+OPENCORE_FILES = (
+    'BOOT/BOOTx64.efi',
+    'BOOT/.contentFlavour',
+    'BOOT/.contentVisibility',
+    'OC/OpenCore.efi',
+    'OC/Drivers/OpenRuntime.efi',
+)
 
-def fetch(name, package):
-    digest = package['sha256']
-    path = CACHE / digest if 'url' in package else ROOT / 'build' / name
-    if path.is_file():
-        data = path.read_bytes()
-    elif 'url' in package:
+
+def fetch(name: str, package: dict) -> Path:
+    expected_hash = package['sha256']
+    cache_path = CACHE / expected_hash
+    cached = cache_path.is_file()
+
+    if cached:
+        data = cache_path.read_bytes()
+    else:
         print('Downloading', name, flush=True)
         with urlopen(package['url'], timeout=60) as response:
             data = response.read()
-    else:
-        raise SystemExit(f'Missing {path}')
-    if hashlib.sha256(data).hexdigest() != digest:
+
+    if hashlib.sha256(data).hexdigest() != expected_hash:
         raise SystemExit(f'{name}: SHA-256 mismatch')
-    if not path.exists():
-        path.write_bytes(data)
-    return path
+
+    if not cached:
+        cache_path.write_bytes(data)
+
+    return cache_path
 
 
-def amd_patches(path):
+def load_amd_patches(path: Path) -> list:
     patches = plistlib.loads(path.read_bytes())['Kernel']['Patch']
+
     for patch in patches:
         if 'Force cpuid_cores_per_package' in patch['Comment']:
-            # Ryzen 5 5600U: six physical cores, not twelve threads.
-            code = patch['Replace']
-            patch['Replace'] = code[:1] + b'\x06' + code[2:]
+            # AMD Vanilla expects the physical core count (6 on the 5600U) in byte 1.
+            replacement = bytearray(patch['Replace'])
+            replacement[1] = 6
+            patch['Replace'] = bytes(replacement)
+
+        # The upstream CPU family patch has a trailing space in _cpuid_set_info.
         patch['Base'] = patch['Base'].rstrip()
+
     return patches
 
 
-def install_kexts(archive, bundles):
-    with ZipFile(archive) as z:
-        for bundle in bundles:
-            dest = OC / 'Kexts' / Path(bundle).name
-            for member in z.namelist():
-                if member.startswith(bundle + '/') and not member.endswith('/'):
-                    target = dest / member[len(bundle) + 1:]
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(z.read(member))
-
-
-def check_files(config):
-    for folder, entries in [('ACPI', config['ACPI']['Add']),
-                            ('Drivers', config['UEFI']['Drivers'])]:
-        for entry in entries:
-            if entry['Enabled'] and not (OC / folder / entry['Path']).is_file():
-                raise SystemExit(f"Missing {folder}/{entry['Path']}")
-    for entry in config['Kernel']['Add']:
-        if entry['Enabled']:
-            bundle = OC / 'Kexts' / entry['BundlePath']
-            for key in ('PlistPath', 'ExecutablePath'):
-                if entry[key] and not (bundle / entry[key]).is_file():
-                    raise SystemExit(f'Missing {bundle / entry[key]}')
-
-
-def main():
-    packages = json.loads((ROOT / 'dependencies.json').read_bytes())
-    CACHE.mkdir(exist_ok=True)
-    files = {name: fetch(name, package) for name, package in packages.items()}
+def build_config(patches_path: Path) -> dict:
     config = plistlib.loads((ROOT / 'config.plist').read_bytes())
-    config['Kernel']['Patch'] = amd_patches(files['patches.plist'])
-    identity = ROOT / 'identity.plist'
-    if identity.exists():
-        values = plistlib.loads(identity.read_bytes())
-        for key in ('MLB', 'ROM', 'SystemSerialNumber', 'SystemUUID'):
-            config['PlatformInfo']['Generic'][key] = values[key]
+    config['Kernel']['Patch'] = load_amd_patches(patches_path)
 
+    identity_path = ROOT / 'identity.plist'
+    if identity_path.exists():
+        identity = plistlib.loads(identity_path.read_bytes())
+        platform = config['PlatformInfo']['Generic']
+        for key in ('MLB', 'ROM', 'SystemSerialNumber', 'SystemUUID'):
+            platform[key] = identity[key]
+
+    return config
+
+
+def install_opencore(archive_path: Path) -> None:
+    with ZipFile(archive_path) as archive:
+        for path in OPENCORE_FILES:
+            destination = EFI / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(archive.read('X64/EFI/' + path))
+
+
+def install_kexts(archive_path: Path, bundles: list) -> None:
+    with ZipFile(archive_path) as archive:
+        for bundle in bundles:
+            # Drop the release-specific prefix, but keep the entire .kext bundle.
+            prefix = bundle + '/'
+            destination = OC / 'Kexts' / Path(bundle).name
+
+            for member in archive.infolist():
+                if member.is_dir() or not member.filename.startswith(prefix):
+                    continue
+
+                relative_path = member.filename[len(prefix):]
+                target = destination / relative_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.read(member))
+
+
+def assemble_efi(packages: dict, files: dict) -> None:
     if EFI.exists():
         shutil.rmtree(EFI)
-    (EFI / 'BOOT').mkdir(parents=True)
-    (OC / 'Drivers').mkdir(parents=True)
-    with ZipFile(files['OpenCore']) as z:
-        for path in ('BOOT/BOOTx64.efi', 'BOOT/.contentFlavour', 'BOOT/.contentVisibility',
-                     'OC/OpenCore.efi', 'OC/Drivers/OpenRuntime.efi'):
-            (EFI / path).write_bytes(z.read('X64/EFI/' + path))
+
+    install_opencore(files['OpenCore'])
     shutil.copyfile(files['HfsPlus.efi'], OC / 'Drivers/HfsPlus.efi')
-    with ZipFile(files['PrebuiltBinaries']) as z:
-        z.extractall(OC)
+
+    with ZipFile(files['PrebuiltBinaries']) as archive:
+        archive.extractall(OC)
+
     for name, package in packages.items():
         if 'kexts' in package:
             install_kexts(files[name], package['kexts'])
-    check_files(config)
-    (OC / 'config.plist').write_bytes(plistlib.dumps(config, sort_keys=False))
-    print(shutil.make_archive(str(DIST / 'Yoga13s-Sequoia'), 'zip', DIST, 'EFI'))
+
+
+def validate_efi(config: dict) -> None:
+    sections = (
+        ('ACPI', config['ACPI']['Add']),
+        ('Drivers', config['UEFI']['Drivers']),
+    )
+    for folder, entries in sections:
+        for entry in entries:
+            if not entry['Enabled']:
+                continue
+
+            path = OC / folder / entry['Path']
+            if not path.is_file():
+                raise SystemExit(f'Missing {path}')
+
+    for entry in config['Kernel']['Add']:
+        if not entry['Enabled']:
+            continue
+
+        bundle = OC / 'Kexts' / entry['BundlePath']
+        # Codeless kexts have an Info.plist but no executable.
+        for key in ('PlistPath', 'ExecutablePath'):
+            if entry[key] and not (bundle / entry[key]).is_file():
+                raise SystemExit(f'Missing {bundle / entry[key]}')
+
+
+def main() -> None:
+    packages = json.loads((ROOT / 'dependencies.json').read_bytes())
+    CACHE.mkdir(exist_ok=True)
+    files = {}
+    for name, package in packages.items():
+        files[name] = fetch(name, package)
+
+    config = build_config(files['patches.plist'])
+    assemble_efi(packages, files)
+    validate_efi(config)
+
+    with (OC / 'config.plist').open('wb') as output:
+        plistlib.dump(config, output, sort_keys=False)
+
+    archive = shutil.make_archive(
+        str(DIST / 'Yoga13s-Sequoia'), 'zip', root_dir=DIST, base_dir='EFI'
+    )
+    print(archive)
 
 
 if __name__ == '__main__':
